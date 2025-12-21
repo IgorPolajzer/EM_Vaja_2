@@ -1,5 +1,4 @@
 import argparse
-import math
 
 from PIL import Image
 import numpy as np
@@ -193,7 +192,7 @@ def compress_block(block, threshold):
     return entrophy
 
 
-def decompress_block(block, threshold):
+def decompress_block(block):
     # Haar transform.
     H = np.array([
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, np.sqrt(2 / 4), 0, 0, 0],
@@ -213,7 +212,6 @@ def decompress_block(block, threshold):
     return C
 
 
-
 def compress_image(input_file, output_file, threshold):
     # Open the input image
     img = Image.open(input_file)
@@ -231,7 +229,7 @@ def compress_image(input_file, output_file, threshold):
     blocks_y = h // 8
     blocks_x = w // 8
 
-    entrophy = np.array([])
+    entrophy = np.empty((blocks_y, blocks_x), dtype=object)
 
     for y in range(blocks_y):
         for x in range(blocks_x):
@@ -242,7 +240,7 @@ def compress_image(input_file, output_file, threshold):
 
             block = padded_image[y_start:y_end, x_start:x_end]
             block_entrophy = compress_block(block, threshold)
-            entrophy = np.append(entrophy, block_entrophy)
+            entrophy[y, x] = block_entrophy
 
     # TODO Encode entrophy with AE
 
@@ -251,27 +249,22 @@ def compress_image(input_file, output_file, threshold):
         np.save(f, entrophy)
 
 
-def decompress_image(input_file, output_file, threshold):
-    # Read compressed entropy
+def decompress_image(input_file, output_file):
+    # Load compressed entropy
     with open(input_file, 'rb') as f:
-        compressed = np.load(f)
+        compressed = np.load(f, allow_pickle=True)
 
-    assert len(compressed) % 64 == 0
+    blocks_y, blocks_x = compressed.shape
 
-    num_blocks = len(compressed) // 64
-    blocks_per_side = int(math.sqrt(num_blocks))
-    assert blocks_per_side * blocks_per_side == num_blocks
+    image_height = blocks_y * 8
+    image_width = blocks_x * 8
 
-    dim = blocks_per_side * 8
-    decompressed_image = np.zeros((dim, dim), dtype=np.float64)
+    decompressed_image = np.zeros((image_height, image_width), dtype=np.float64)
 
-    idx = 0
-    for by in range(blocks_per_side):
-        for bx in range(blocks_per_side):
-            block_array = compressed[idx:idx + 64]
-            idx += 64
-
-            decompressed_block = decompress_block(block_array, threshold)
+    for by in range(blocks_y):
+        for bx in range(blocks_x):
+            block_array = compressed[by, bx]  # row = by, col = bx
+            decompressed_block = decompress_block(block_array)
 
             y0 = by * 8
             y1 = y0 + 8
@@ -298,4 +291,4 @@ if __name__ == '__main__':
     if args.option == 'c':
         compress_image(args.input_file, args.output_file, args.threshold)
     elif args.option == 'd':
-        decompress_image(args.input_file, args.output_file, args.threshold)
+        decompress_image(args.input_file, args.output_file)
