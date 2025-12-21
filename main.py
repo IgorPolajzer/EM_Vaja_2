@@ -1,4 +1,6 @@
 import argparse
+import math
+
 from PIL import Image
 import numpy as np
 
@@ -84,15 +86,17 @@ def matrix_to_entrophy(mat):
 
 
 def entrophy_to_matrix(array, n, m):
-    mat = np.zeros((n, m), dtype=array.dtype)
+    mat = np.zeros((n, m))
 
     row = 0
     col = 0
+    idx = 0  # Index for the input array
+
     row_inc = False
-    idx = 0
 
-    mn = min(n, m)
+    mn = min(m, n)
 
+    # First phase: growing diagonals
     for length in range(1, mn + 1):
         for i in range(length):
             mat[row][col] = array[idx]
@@ -118,6 +122,7 @@ def entrophy_to_matrix(array, n, m):
             col += 1
             row_inc = True
 
+    # Transition between phases
     if row == 0:
         if col == m - 1:
             row += 1
@@ -131,7 +136,8 @@ def entrophy_to_matrix(array, n, m):
             row += 1
         row_inc = False
 
-    MAX = max(n, m) - 1
+    # Second phase: shrinking diagonals
+    MAX = max(m, n) - 1
     for diag in range(MAX, 0, -1):
         length = mn if diag > mn else diag
         for i in range(length):
@@ -187,7 +193,7 @@ def compress_block(block, threshold):
     return entrophy
 
 
-def decompress_block(block):
+def decompress_block(block, threshold):
     # Haar transform.
     H = np.array([
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, np.sqrt(2 / 4), 0, 0, 0],
@@ -200,7 +206,9 @@ def decompress_block(block):
         [np.sqrt(8 / 64), -np.sqrt(8 / 64), 0, -1 / 2, 0, 0, 0, -np.sqrt(2 / 4)]
     ])
 
-    C = H @ block @ H.T
+    matrix = entrophy_to_matrix(block, 8, 8)
+
+    C = H @ matrix @ H.T
 
     return C
 
@@ -223,7 +231,7 @@ def compress_image(input_file, output_file, threshold):
     blocks_y = h // 8
     blocks_x = w // 8
 
-    entrophy = np.empty((blocks_y, blocks_x), dtype=object)
+    entrophy = np.array([])
 
     for y in range(blocks_y):
         for x in range(blocks_x):
@@ -233,7 +241,8 @@ def compress_image(input_file, output_file, threshold):
             x_end = x_start + 8
 
             block = padded_image[y_start:y_end, x_start:x_end]
-            entrophy[y, x] = compress_block(block, threshold)
+            block_entrophy = compress_block(block, threshold)
+            entrophy = np.append(entrophy, block_entrophy)
 
     # TODO Encode entrophy with AE
 
@@ -242,37 +251,38 @@ def compress_image(input_file, output_file, threshold):
         np.save(f, entrophy)
 
 
-def decompress_image(input_file, output_file):
-    # Read the binary file
+def decompress_image(input_file, output_file, threshold):
+    # Read compressed entropy
     with open(input_file, 'rb') as f:
-        compressed = np.load(f, allow_pickle=True)
+        compressed = np.load(f)
 
-    blocks_y, blocks_x = compressed.shape
-    block_size = 8
-    decompressed_image = np.zeros((blocks_y * block_size, blocks_x * block_size), dtype=np.uint8)
+    assert len(compressed) % 64 == 0
 
-    for y in range(blocks_y):
-        for x in range(blocks_x):
-            y_start = y * block_size
-            y_end = y_start + block_size
-            x_start = x * block_size
-            x_end = x_start + block_size
+    num_blocks = len(compressed) // 64
+    blocks_per_side = int(math.sqrt(num_blocks))
+    assert blocks_per_side * blocks_per_side == num_blocks
 
-            block_entrophy_array = compressed[y, x]
+    dim = blocks_per_side * 8
+    decompressed_image = np.zeros((dim, dim), dtype=np.float64)
 
-            # Back to 8 x 8 block
-            block_entrophy = block_entrophy_array.reshape(8, 8)
+    idx = 0
+    for by in range(blocks_per_side):
+        for bx in range(blocks_per_side):
+            block_array = compressed[idx:idx + 64]
+            idx += 64
 
-            block = decompress_block(block_entrophy)
-            decompressed_image[y_start:y_end, x_start:x_end] = block
+            decompressed_block = decompress_block(block_array, threshold)
 
+            y0 = by * 8
+            y1 = y0 + 8
+            x0 = bx * 8
+            x1 = x0 + 8
 
-    # Reshape the data to match the original image dimensions.
-    #size = int(len(compressed) ** 0.5)
-    #decompressed = compressed.reshape((4096))
+            decompressed_image[y0:y1, x0:x1] = decompressed_block
 
-    # Save the reconstructed image
-    img = Image.fromarray(decompressed_image.astype(np.uint8))
+    # Clamp and save
+    decompressed_image = np.clip(decompressed_image, 0, 255).astype(np.uint8)
+    img = Image.fromarray(decompressed_image)
     img.save(output_file)
 
 
@@ -288,4 +298,4 @@ if __name__ == '__main__':
     if args.option == 'c':
         compress_image(args.input_file, args.output_file, args.threshold)
     elif args.option == 'd':
-        decompress_image(args.input_file, args.output_file)
+        decompress_image(args.input_file, args.output_file, args.threshold)
