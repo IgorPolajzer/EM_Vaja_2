@@ -1,12 +1,12 @@
 import argparse
 import pickle
-from collections import Counter
-
+import os
 import numpy as np
+
+from collections import Counter
 from PIL import Image
 from arithmetic_compressor import AECompressor
 from arithmetic_compressor.models import StaticModel
-
 
 def matrix_to_entrophy(mat):
     array = []
@@ -320,10 +320,32 @@ def decompress_image(input_file, output_file):
     img.save(output_file)
 
 
+def test():
+    images = ["slike_BMP/Baboon.bmp", "slike_BMP/Balloons.bmp", "slike_BMP/Barb.bmp", "slike_BMP/Barbara.bmp","slike_BMP/Bark.bmp", "slike_BMP/Bicycle.bmp", "slike_BMP/Board.bmp", "slike_BMP/Boats.bmp", "slike_BMP/Bridge.bmp", "slike_BMP/Cameraman.bmp"]
+    thresholds = [0, 25, 50, 100]
+
+    output_bin_file = "test.bin"
+    output_bmp_file = "test.bmp"
+
+    for image in images:
+        for threshold in thresholds:
+            # Kompresijsko ration.
+            compress_image(image, output_bin_file, threshold)
+            # decompress_image(output_bin_file, output_bmp_file)
+
+            original_file_size = os.path.getsize(image)
+            compressed_file_size = os.path.getsize(output_bin_file)
+            compression_ratio = original_file_size / compressed_file_size
+
+            print("Original file size: ", original_file_size)
+            print("Compressed file size: ", compressed_file_size)
+            print("Compression ration: ", compression_ratio)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Kompresija in dekompresija BMP slik.")
     parser.add_argument('input_file', type=str, help="Pot do vhodne datoteke.")
-    parser.add_argument('option', type=str, choices=['c', 'd'], help="Opcija: 'c' za kompresijo, 'd' za dekompresijo.")
+    parser.add_argument('option', type=str, choices=['c', 'd', 't'], help="Opcija: 'c' za kompresijo, 'd' za dekompresijo, 't' za testni pogon.")
     parser.add_argument('output_file', type=str, help="Pot do izhodne datoteke.")
     parser.add_argument('threshold', type=int, nargs='?', default=128, help="Prag za kompresijo (privzeto: 128).")
 
@@ -333,3 +355,6 @@ if __name__ == '__main__':
         compress_image(args.input_file, args.output_file, args.threshold)
     elif args.option == 'd':
         decompress_image(args.input_file, args.output_file)
+    else:
+        test()
+
