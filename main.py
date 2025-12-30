@@ -3,26 +3,23 @@ import pickle
 from collections import Counter
 
 import numpy as np
-
 from PIL import Image
 from arithmetic_compressor import AECompressor
 from arithmetic_compressor.models import StaticModel
 
 
 def matrix_to_entrophy(mat):
-    array = np.array([])
-
+    array = []
     n = len(mat)
     m = len(mat[0])
     row = 0
     col = 0
-
     row_inc = False
-
     mn = min(m, n)
+
     for length in range(1, mn + 1):
         for i in range(length):
-            array = np.append(array, mat[row][col])
+            array.append(mat[row][col])
 
             if i + 1 == length:
                 break
@@ -61,8 +58,7 @@ def matrix_to_entrophy(mat):
     for diag in range(MAX, 0, -1):
         length = mn if diag > mn else diag
         for i in range(length):
-            array = np.append(array, mat[row][col])
-
+            array.append(mat[row][col])
             if i + 1 == length:
                 break
 
@@ -94,13 +90,11 @@ def entrophy_to_matrix(array, n, m):
 
     row = 0
     col = 0
-    idx = 0  # Index for the input array
-
+    idx = 0
     row_inc = False
 
     mn = min(m, n)
 
-    # First phase: growing diagonals
     for length in range(1, mn + 1):
         for i in range(length):
             mat[row][col] = array[idx]
@@ -126,7 +120,6 @@ def entrophy_to_matrix(array, n, m):
             col += 1
             row_inc = True
 
-    # Transition between phases
     if row == 0:
         if col == m - 1:
             row += 1
@@ -140,7 +133,6 @@ def entrophy_to_matrix(array, n, m):
             row += 1
         row_inc = False
 
-    # Second phase: shrinking diagonals
     MAX = max(m, n) - 1
     for diag in range(MAX, 0, -1):
         length = mn if diag > mn else diag
@@ -175,7 +167,6 @@ def entrophy_to_matrix(array, n, m):
 
 
 def compress_block(block, threshold):
-    # Haar transform.
     H = np.array([
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, np.sqrt(2 / 4), 0, 0, 0],
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, -np.sqrt(2 / 4), 0, 0, 0],
@@ -190,15 +181,18 @@ def compress_block(block, threshold):
     C = H.T @ block @ H
     entrophy = matrix_to_entrophy(C)
 
+    # Apply threshold
     for i in range(len(entrophy)):
         if entrophy[i] < threshold:
             entrophy[i] = 0
 
-    return entrophy
+    # Quantize to entrophies to int (scale factor = 10).
+    quantized = np.round(np.array(entrophy) * 10).astype(np.int32)
+
+    return quantized
 
 
-def decompress_block(block):
-    # Haar transform.
+def decompress_block(quantized_block):
     H = np.array([
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, np.sqrt(2 / 4), 0, 0, 0],
         [np.sqrt(8 / 64), np.sqrt(8 / 64), 1 / 2, 0, -np.sqrt(2 / 4), 0, 0, 0],
@@ -210,7 +204,10 @@ def decompress_block(block):
         [np.sqrt(8 / 64), -np.sqrt(8 / 64), 0, -1 / 2, 0, 0, 0, -np.sqrt(2 / 4)]
     ])
 
-    matrix = entrophy_to_matrix(block, 8, 8)
+    # Dequantize entrophies (scale factor = 10).
+    dequantized = quantized_block / 10.0
+
+    matrix = entrophy_to_matrix(dequantized, 8, 8)
 
     C = H @ matrix @ H.T
 
@@ -234,8 +231,9 @@ def compress_image(input_file, output_file, threshold):
     blocks_y = h // 8
     blocks_x = w // 8
 
-    entrophies = np.empty((blocks_y, blocks_x), dtype=object)
-
+    # Compress all blocks.
+    all_quantized = []
+    block_strings = []
     for y in range(blocks_y):
         for x in range(blocks_x):
             y_start = y * 8
@@ -244,79 +242,82 @@ def compress_image(input_file, output_file, threshold):
             x_end = x_start + 8
 
             block = padded_image[y_start:y_end, x_start:x_end]
-            block_entrophy = compress_block(block, threshold)
-            entrophies[y, x] = block_entrophy
+            quantized = compress_block(block, threshold)
+            all_quantized.append(quantized)
 
-    # Flatter all blocks to get AE dictonary values.
-    all_values = np.array([])
-    for block_entrophy in entrophies:
-        all_values = np.append(all_values, np.concatenate(block_entrophy))
+            block_str = ','.join(map(str, quantized)) + ','
+            block_strings.append(block_str)
 
-    # Calculate all unique values and their probabilities.
-    unique_numbers, counts = np.unique(all_values, return_counts=True)
-    unique_numbers_str = ";".join(map(str, unique_numbers))
-    global_dict = dict(Counter(unique_numbers_str))
+    # AE dictionary.
+    all_chars = ''.join(block_strings)
+    freq_dict = Counter(all_chars)
 
-    model = StaticModel(global_dict)
+    model = StaticModel(freq_dict)
     coder = AECompressor(model)
 
-    # Compress each block with the same coder
-    for by in range(blocks_y):
-        for bx in range(blocks_x):
-            ent_block = entrophies[by, bx]
-            ent_block_str = ";".join(map(str, ent_block)) + ";"
+    # Compress each block.
+    compressed_blocks = []
+    block_lengths = []
+    for block_str in block_strings:
+        compressed = coder.compress(block_str)
+        compressed_blocks.append(compressed)
+        block_lengths.append(len(block_str))  # Store original string length.
 
-            compressed_block = coder.compress(ent_block_str)
-            entrophies[by, bx] = compressed_block
+    # Save compressed data
+    metadata = {
+        'original_shape': (h, w),
+        'blocks_shape': (blocks_y, blocks_x),
+        'freq_dict': freq_dict,
+        'block_lengths': block_lengths
+    }
 
-    # Save the entrophy directly as a binary file
     with open(output_file, 'wb') as f:
-        pickle.dump(global_dict, f)
-        pickle.dump(entrophies, f)
+        pickle.dump(metadata, f)
+        pickle.dump(compressed_blocks, f)
 
 
 def decompress_image(input_file, output_file):
-    # Load compressed entropy
     with open(input_file, 'rb') as f:
-        dictionary = pickle.load(f)
-        compressed = pickle.load(f)
+        metadata = pickle.load(f)
+        compressed_blocks = pickle.load(f)
 
+    h, w = metadata['original_shape']
+    blocks_y, blocks_x = metadata['blocks_shape']
+    freq_dict = metadata['freq_dict']
+    block_lengths = metadata['block_lengths']
 
-    blocks_y, blocks_x = compressed.shape
-
-    image_height = blocks_y * 8
-    image_width = blocks_x * 8
-
-    decompressed_image = np.zeros((image_height, image_width), dtype=np.float64)
-
-    model = StaticModel(dictionary)
+    model = StaticModel(freq_dict)
     coder = AECompressor(model)
 
-    for by in range(blocks_y):
-        for bx in range(blocks_x):
-            compressed_block = compressed[by, bx]
+    decompressed_image = np.zeros((h, w), dtype=np.float64)
 
-            # Decompress the block
-            decoded_str = "".join(map(str, (coder.decompress(compressed_block, blocks_y * blocks_x))))
+    # Decompress each block
+    for idx, compressed in enumerate(compressed_blocks):
+        by = idx // blocks_x
+        bx = idx % blocks_x
 
-            # Convert the decoded string back to a list of floats
-            decoded_block = map(float, decoded_str.split(";"))
+        block_length = block_lengths[idx]
+        decompressed_chars = coder.decompress(compressed, block_length)
 
-            # Reconstruct the block matrix
-            decompressed_block = decompress_block(decoded_block)
+        # Convert list of chars to string.
+        decompressed_str = ''.join(decompressed_chars)
 
-            # Place the decompressed block in the image
-            y0 = by * 8
-            y1 = y0 + 8
-            x0 = bx * 8
-            x1 = x0 + 8
+        # Parse string back to integers
+        values_str = decompressed_str.rstrip(',')
+        if values_str:
+            quantized = np.array([int(v) for v in values_str.split(',') if v], dtype=np.int32)
+        else:
+            quantized = np.zeros(8 * 8, dtype=np.int32)
 
-            decompressed_image[y0:y1, x0:x1] = decompressed_block
+        # Decompress block
+        block = decompress_block(quantized)
 
-            # Clamp and save
-        decompressed_image = np.clip(decompressed_image, 0, 255).astype(np.uint8)
-        img = Image.fromarray(decompressed_image)
-        img.save(output_file)
+        decompressed_image[by * 8:(by + 1) * 8, bx * 8:(bx + 1) * 8] = block
+
+    # Clamp, to uint8 and save.
+    decompressed_image = np.clip(decompressed_image, 0, 255).astype(np.uint8)
+    img = Image.fromarray(decompressed_image, mode='L')
+    img.save(output_file)
 
 
 if __name__ == '__main__':
