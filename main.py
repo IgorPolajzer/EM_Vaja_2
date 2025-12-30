@@ -1,7 +1,12 @@
 import argparse
+import pickle
+from collections import Counter
+
+import numpy as np
 
 from PIL import Image
-import numpy as np
+from arithmetic_compressor import AECompressor
+from arithmetic_compressor.models import StaticModel
 
 
 def matrix_to_entrophy(mat):
@@ -229,7 +234,7 @@ def compress_image(input_file, output_file, threshold):
     blocks_y = h // 8
     blocks_x = w // 8
 
-    entrophy = np.empty((blocks_y, blocks_x), dtype=object)
+    entrophies = np.empty((blocks_y, blocks_x), dtype=object)
 
     for y in range(blocks_y):
         for x in range(blocks_x):
@@ -240,19 +245,42 @@ def compress_image(input_file, output_file, threshold):
 
             block = padded_image[y_start:y_end, x_start:x_end]
             block_entrophy = compress_block(block, threshold)
-            entrophy[y, x] = block_entrophy
+            entrophies[y, x] = block_entrophy
 
-    # TODO Encode entrophy with AE
+    # Flatter all blocks to get AE dictonary values.
+    all_values = np.array([])
+    for block_entrophy in entrophies:
+        all_values = np.append(all_values, np.concatenate(block_entrophy))
+
+    # Calculate all unique values and their probabilities.
+    unique_numbers, counts = np.unique(all_values, return_counts=True)
+    unique_numbers_str = ";".join(map(str, unique_numbers))
+    global_dict = dict(Counter(unique_numbers_str))
+
+    model = StaticModel(global_dict)
+    coder = AECompressor(model)
+
+    # Compress each block with the same coder
+    for by in range(blocks_y):
+        for bx in range(blocks_x):
+            ent_block = entrophies[by, bx]
+            ent_block_str = ";".join(map(str, ent_block)) + ";"
+
+            compressed_block = coder.compress(ent_block_str)
+            entrophies[by, bx] = compressed_block
 
     # Save the entrophy directly as a binary file
     with open(output_file, 'wb') as f:
-        np.save(f, entrophy)
+        pickle.dump(global_dict, f)
+        pickle.dump(entrophies, f)
 
 
 def decompress_image(input_file, output_file):
     # Load compressed entropy
     with open(input_file, 'rb') as f:
-        compressed = np.load(f, allow_pickle=True)
+        dictionary = pickle.load(f)
+        compressed = pickle.load(f)
+
 
     blocks_y, blocks_x = compressed.shape
 
@@ -261,11 +289,23 @@ def decompress_image(input_file, output_file):
 
     decompressed_image = np.zeros((image_height, image_width), dtype=np.float64)
 
+    model = StaticModel(dictionary)
+    coder = AECompressor(model)
+
     for by in range(blocks_y):
         for bx in range(blocks_x):
-            block_array = compressed[by, bx]  # row = by, col = bx
-            decompressed_block = decompress_block(block_array)
+            compressed_block = compressed[by, bx]
 
+            # Decompress the block
+            decoded_str = "".join(map(str, (coder.decompress(compressed_block, blocks_y * blocks_x))))
+
+            # Convert the decoded string back to a list of floats
+            decoded_block = map(float, decoded_str.split(";"))
+
+            # Reconstruct the block matrix
+            decompressed_block = decompress_block(decoded_block)
+
+            # Place the decompressed block in the image
             y0 = by * 8
             y1 = y0 + 8
             x0 = bx * 8
@@ -273,10 +313,10 @@ def decompress_image(input_file, output_file):
 
             decompressed_image[y0:y1, x0:x1] = decompressed_block
 
-    # Clamp and save
-    decompressed_image = np.clip(decompressed_image, 0, 255).astype(np.uint8)
-    img = Image.fromarray(decompressed_image)
-    img.save(output_file)
+            # Clamp and save
+        decompressed_image = np.clip(decompressed_image, 0, 255).astype(np.uint8)
+        img = Image.fromarray(decompressed_image)
+        img.save(output_file)
 
 
 if __name__ == '__main__':
